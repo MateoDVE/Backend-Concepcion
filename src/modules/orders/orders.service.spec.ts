@@ -186,7 +186,7 @@ describe('OrdersService', () => {
       );
     });
 
-    it('should restore stock if order was delivered, then call repository delete', async () => {
+    it('delegates delivered order deletion and stock restoration to one repository transaction', async () => {
       const orderId = 'order-uuid';
       const orderData = {
         id: orderId,
@@ -203,9 +203,7 @@ describe('OrdersService', () => {
 
       const result = await service.delete(orderId);
 
-      expect(productRepo.updateStock).toHaveBeenCalledTimes(2);
-      expect(productRepo.updateStock).toHaveBeenNthCalledWith(1, 'prod-1', 3);
-      expect(productRepo.updateStock).toHaveBeenNthCalledWith(2, 'prod-2', 5);
+      expect(productRepo.updateStock).not.toHaveBeenCalled();
       expect(orderRepo.delete).toHaveBeenCalledWith(orderId);
       expect(result).toEqual({ success: true });
     });

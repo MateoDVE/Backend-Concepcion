@@ -79,7 +79,7 @@ describe('Atomic delivery confirmation', () => {
   });
   it('updates stock and delivery inside the same serializable transaction', async () => {
     await repository.updateStatus('o', 'delivered');
-    expect(tx.producto.updateMany).toHaveBeenCalledWith({ where: { id: 'p', stock: { gte: 2 } }, data: { stock: { decrement: 2 } } });
+    expect(tx.producto.update).toHaveBeenCalledWith({ where: { id: 'p' }, data: { stock: { increment: -2 } } });
     expect(tx.pedido.update).toHaveBeenCalledTimes(1);
     expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
   });
@@ -109,25 +109,35 @@ describe('Atomic delivery confirmation', () => {
     await expect(repository.updateStatus('o', 'delivered')).rejects.toThrow('write failed');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
-  it('returns a useful 400 error without marking delivery when stock is insufficient', async () => {
-    tx.producto.updateMany.mockResolvedValue({ count: 0 });
-    let failure: BadRequestException | undefined;
-    try { await repository.updateStatus('o', 'delivered'); }
-    catch (error) { failure = error as BadRequestException; }
-    expect(failure).toBeInstanceOf(BadRequestException);
-    expect(failure?.getStatus()).toBe(400);
-    expect(failure?.message).toContain('Stock insuficiente de Botellon de 20L. Disponible: 0; requerido: 2');
-    expect(tx.pedido.update).not.toHaveBeenCalled();
-    expect(tx.producto.update).not.toHaveBeenCalled();
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-  });
-  it('aborts a multi-product delivery if a later product lacks stock', async () => {
+  it('records all delivered quantities before production is entered', async () => {
     tx.pedido.findUniqueOrThrow.mockResolvedValue({ estado: 'loaded', detalles: [
       { producto_id: 'a', cantidad: 1 }, { producto_id: 'b', cantidad: 2 },
     ] });
-    tx.producto.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
-    await expect(repository.updateStatus('o', 'delivered')).rejects.toThrow(BadRequestException);
-    expect(tx.pedido.update).not.toHaveBeenCalled();
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    await repository.updateStatus('o', 'delivered');
+    expect(tx.producto.update.mock.calls).toEqual([
+      [{ where: { id: 'a' }, data: { stock: { increment: -1 } } }],
+      [{ where: { id: 'b' }, data: { stock: { increment: -2 } } }],
+    ]);
+    expect(tx.pedido.update).toHaveBeenCalledTimes(1);
+  });
+  it('deducts immediately delivered sales inside the order creation transaction', async () => {
+    const detalles = [{ producto_id: 'p', cantidad: 3, precio_aplicado: 10 }];
+    tx.pedido.create = jest.fn().mockResolvedValue({ estado: 'delivered', detalles });
+    await repository.create({ codigo: 'o', cliente_id: 'c', vendedor_id: null, estado: 'delivered', total: 30, detalles });
+    expect(tx.producto.update).toHaveBeenCalledWith({ where: { id: 'p' }, data: { stock: { increment: -3 } } });
+  });
+
+  it('restores stock inside the transaction that deletes a delivered order', async () => {
+    tx.pedido.findUniqueOrThrow.mockResolvedValue({ estado: 'delivered', detalles: [{ producto_id: 'p', cantidad: 3 }] });
+    tx.pedido.delete = jest.fn();
+    expect(await repository.delete('o')).toBe(true);
+    expect(tx.producto.update).toHaveBeenCalledWith({ where: { id: 'p' }, data: { stock: { increment: 3 } } });
+  });
+  it('restores only the difference when correcting units already delivered', async () => {
+    tx.pedido.findUniqueOrThrow.mockResolvedValue({ estado: 'delivered', detalles: [{ producto_id: 'p', cantidad: 10 }] });
+    tx.detallePedido = { deleteMany: jest.fn(), createMany: jest.fn() };
+    tx.pedido.findUnique = jest.fn().mockResolvedValue({ id: 'o', estado: 'delivered', detalles: [] });
+    await repository.update('o', { detalles: [{ producto_id: 'p', cantidad: 8, precio_aplicado: 10 }] });
+    expect(tx.producto.update).toHaveBeenCalledWith({ where: { id: 'p' }, data: { stock: { increment: 2 } } });
   });
 });

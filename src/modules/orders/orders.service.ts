@@ -173,17 +173,6 @@ export class OrdersService {
       fecha_entrega: dto.estado === 'delivered' ? new Date() : null,
     });
 
-    // Descontar del inventario si se crea directamente como entregado
-    if (dto.estado === 'delivered') {
-      for (const detail of detallesProcesados) {
-        try {
-          await this.productRepo.updateStock(detail.producto_id, -detail.cantidad);
-        } catch (err: any) {
-          throw new BadRequestException(`No se pudo procesar la entrega. Error de inventario: ${err.message}`);
-        }
-      }
-    }
-
     return createdOrder;
   }
 
@@ -353,15 +342,7 @@ export class OrdersService {
   }
 
   async delete(id: string) {
-    const order = await this.findById(id);
-
-    // Si el pedido estaba entregado, devolvemos el stock al inventario
-    if (order.estado === 'delivered' && order.detalles) {
-      for (const detail of order.detalles) {
-        await this.productRepo.updateStock(detail.producto_id, detail.cantidad);
-      }
-    }
-
+    await this.findById(id);
     const deleted = await this.orderRepo.delete(id);
     if (!deleted) {
       throw new BadRequestException(`No se pudo eliminar el pedido con ID ${id}`);

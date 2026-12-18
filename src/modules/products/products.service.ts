@@ -48,7 +48,7 @@ export class ProductsService {
 
   async updateStockAndLog(id: string, amount: number, userId: string) {
     const product = await this.findById(id); // Valida que exista
-    if (product.stock + amount < 0) {
+    if (amount < 0 && product.stock + amount < 0) {
       throw new BadRequestException(`El stock resultante no puede ser menor a 0. Stock actual: ${product.stock}`);
     }
     return this.productRepo.updateStockAndLog(id, amount, userId);

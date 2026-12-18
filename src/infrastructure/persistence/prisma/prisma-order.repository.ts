@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { Injectable, ConflictException, BadRequestException } from '@nestjs/common';
 import { IOrderRepository } from '../../../domain/repositories/order.repository.interface';
 import { Order, OrderDetail } from '../../../domain/entities/order.entity';
@@ -164,6 +165,16 @@ export class PrismaOrderRepository implements IOrderRepository {
     return orders.map((o) => this.mapToOrder(o));
   }
 
+  private async applyDeliveredDifference(tx: Prisma.TransactionClient,
+    before: { producto_id: string; cantidad: number }[], after: { producto_id: string; cantidad: number }[]) {
+    const changes = new Map<string, number>();
+    for (const item of before) changes.set(item.producto_id, (changes.get(item.producto_id) ?? 0) + item.cantidad);
+    for (const item of after) changes.set(item.producto_id, (changes.get(item.producto_id) ?? 0) - item.cantidad);
+    for (const [id, increment] of [...changes].sort(([a], [b]) => a.localeCompare(b))) {
+      if (increment) await tx.producto.update({ where: { id }, data: { stock: { increment } } });
+    }
+  }
+
   async create(order: {
     codigo: string;
     cliente_id: string;
@@ -187,38 +198,41 @@ export class PrismaOrderRepository implements IOrderRepository {
         throw new BadRequestException('Selecciona un vendedor activo para asignar el pedido.');
       }
     }
-    const created = await this.prisma.pedido.create({
-      data: {
-        codigo: order.codigo,
-        descripcion: order.descripcion,
-        cliente_id: order.cliente_id,
-        vendedor_id: order.vendedor_id,
-        estado: order.estado,
-        total: order.total,
-        metodo_pago: order.metodo_pago,
-        fecha_entrega: order.fecha_entrega,
-        fecha_programada: order.fecha_programada,
-        fecha_creacion: order.fecha_creacion,
-        detalles: {
-          create: order.detalles.map((d) => ({
-            producto_id: d.producto_id,
-            cantidad: d.cantidad,
-            precio_aplicado: d.precio_aplicado,
-          })),
-        },
-      },
-      include: {
-        cliente: true,
-        vendedor: true,
-        detalles: {
-          include: {
-            producto: true,
+    return this.prisma.$transaction(async tx => {
+      const created = await tx.pedido.create({
+        data: {
+          codigo: order.codigo,
+          descripcion: order.descripcion,
+          cliente_id: order.cliente_id,
+          vendedor_id: order.vendedor_id,
+          estado: order.estado,
+          total: order.total,
+          metodo_pago: order.metodo_pago,
+          fecha_entrega: order.fecha_entrega,
+          fecha_programada: order.fecha_programada,
+          fecha_creacion: order.fecha_creacion,
+          detalles: {
+            create: order.detalles.map((d) => ({
+              producto_id: d.producto_id,
+              cantidad: d.cantidad,
+              precio_aplicado: d.precio_aplicado,
+            })),
           },
         },
-      },
-    });
+        include: {
+          cliente: true,
+          vendedor: true,
+          detalles: {
+            include: {
+              producto: true,
+            },
+          },
+        },
+      });
 
-    return this.mapToOrder(created);
+      if (created.estado === 'delivered') await this.applyDeliveredDifference(tx, [], created.detalles);
+      return this.mapToOrder(created);
+    });
   }
 
   async updateStatus(
@@ -244,28 +258,9 @@ export class PrismaOrderRepository implements IOrderRepository {
           const current = await tx.pedido.findUniqueOrThrow({
             where: { id }, include: { detalles: true },
           });
-          const stockDirection = Number(current.estado === 'delivered') - Number(estado === 'delivered');
-          for (const detail of [...current.detalles].sort((a, b) => a.producto_id.localeCompare(b.producto_id))) {
-            if (stockDirection < 0) {
-              // Check and decrement together, so concurrent deliveries cannot oversell.
-              const result = await tx.producto.updateMany({
-                where: { id: detail.producto_id, stock: { gte: detail.cantidad } },
-                data: { stock: { decrement: detail.cantidad } },
-              });
-              if (result.count === 0) {
-                const product = await tx.producto.findUnique({
-                  where: { id: detail.producto_id }, select: { nombre: true, stock: true },
-                });
-                throw new BadRequestException(product
-                  ? `Stock insuficiente de ${product.nombre}. Disponible: ${product.stock}; requerido: ${detail.cantidad}. Registra la existencia real en Inventario antes de confirmar la entrega.`
-                  : 'No se puede entregar: uno de los productos ya no existe.');
-              }
-            } else if (stockDirection > 0) {
-              await tx.producto.update({
-                where: { id: detail.producto_id },
-                data: { stock: { increment: stockDirection * detail.cantidad } },
-              });
-            }
+          if (current.estado !== estado) {
+            await this.applyDeliveredDifference(tx, current.estado === 'delivered' ? current.detalles : [],
+              estado === 'delivered' ? current.detalles : []);
           }
           const updated = await tx.pedido.update({
             where: { id },
@@ -305,6 +300,14 @@ export class PrismaOrderRepository implements IOrderRepository {
   ): Promise<Order> {
     return this.prisma.$transaction(async (tx) => {
       const data: any = {};
+      if (order.estado !== undefined || order.detalles !== undefined) {
+        const previous = await tx.pedido.findUniqueOrThrow({ where: { id }, include: { detalles: true } });
+        const wasDelivered = previous.estado === 'delivered';
+        const delivered = (order.estado ?? previous.estado) === 'delivered';
+        if (delivered !== wasDelivered) data.fecha_entrega = delivered ? new Date() : null;
+        await this.applyDeliveredDifference(tx, wasDelivered ? previous.detalles : [],
+          delivered ? (order.detalles ?? previous.detalles) : []);
+      }
       if (order.cliente_id !== undefined) data.cliente_id = order.cliente_id;
       if (order.vendedor_id !== undefined) {
         const current = await tx.pedido.findUniqueOrThrow({ where: { id }, select: { vendedor_id: true } });
@@ -365,7 +368,7 @@ export class PrismaOrderRepository implements IOrderRepository {
       }
 
       return this.mapToOrder(updated);
-    });
+    }, { isolationLevel: 'Serializable' });
   }
 
   async findLatestDeliveredPrice(clientId: string, productId: string): Promise<number | null> {
@@ -427,7 +430,11 @@ export class PrismaOrderRepository implements IOrderRepository {
 
   async delete(id: string): Promise<boolean> {
     try {
-      await this.prisma.pedido.delete({ where: { id } });
+      await this.prisma.$transaction(async tx => {
+        const order = await tx.pedido.findUniqueOrThrow({ where: { id }, include: { detalles: true } });
+        await tx.pedido.delete({ where: { id } });
+        if (order.estado === 'delivered') await this.applyDeliveredDifference(tx, order.detalles, []);
+      }, { isolationLevel: 'Serializable' });
       return true;
     } catch {
       return false;
