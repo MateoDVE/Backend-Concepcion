@@ -18,6 +18,7 @@ model Usuario {
   vendedor              Vendedor?
   clientes_creados      Cliente[] @relation("ClientesCreados")
   clientes_actualizados Cliente[] @relation("ClientesActualizados")
+  cierres_produccion    CierreProduccion[]
   registros_stock       RegistroStock[]
 
   @@map("usuarios")
@@ -56,6 +57,8 @@ model Producto {
   updated_at       DateTime?       @default(now()) @db.Timestamptz(6)
   precios_clientes PrecioCliente[]
   detalle_pedidos  DetallePedido[]
+  cierres_produccion CierreProduccion[]
+  ajustes_inventario AjusteInventario[]
   registros_stock  RegistroStock[]
 
   @@map("productos")
@@ -163,4 +166,31 @@ model RegistroStock {
   @@index([usuario_id])
   @@index([created_at])
   @@map("registro_stock")
+}
+
+model CierreProduccion {
+  producto_id String @db.Uuid
+  fecha DateTime @db.Date
+  ajuste_produccion Int
+  conteo_fisico Int?
+  perdidas Int
+  motivo String
+  version Int
+  usuario_id String @db.Uuid
+  updated_at DateTime @updatedAt @db.Timestamptz(6)
+  producto Producto @relation(fields: [producto_id], references: [id], onDelete: Restrict)
+  usuario Usuario @relation(fields: [usuario_id], references: [id], onDelete: Restrict)
+  @@id([producto_id, fecha])
+  @@index([fecha])
+  @@map("cierres_produccion")
+}
+
+model AjusteInventario {
+  producto_id String   @db.Uuid
+  fecha       DateTime @db.Date
+  cantidad    Int
+  producto    Producto @relation(fields: [producto_id], references: [id], onDelete: Cascade)
+
+  @@id([producto_id, fecha])
+  @@map("ajustes_inventario")
 }
