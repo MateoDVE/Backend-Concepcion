@@ -8,10 +8,14 @@ import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 
+import { ProductionCloseService } from './production-close.service';
+import { ProductionCloseDto } from './dto/production-close.dto';
+import { ParseUUIDPipe } from '@nestjs/common';
+
 @Controller('products')
 @UseGuards(SupabaseAuthGuard, RolesGuard)
 export class ProductsController {
-  constructor(private readonly productsService: ProductsService) {}
+  constructor(private readonly productsService: ProductsService, private readonly closing: ProductionCloseService) {}
 
   @Get()
   @Roles('admin', 'vendedor', 'almacen')
@@ -23,6 +27,19 @@ export class ProductsController {
   @Roles('admin', 'almacen')
   async getDailyProductionReport(@Query('fecha') dateStr?: string) {
     return this.productsService.getProductionReport(dateStr);
+  }
+
+  @Get('production-close/:day')
+  @Roles('admin', 'almacen')
+  listClosing(@Param('day') day: string) {
+    return this.closing.list(day);
+  }
+
+  @Put('production-close/:day/:id')
+  @Roles('admin', 'almacen')
+  saveClosing(@Param('day') day: string, @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ProductionCloseDto, @CurrentUser() user: { id: string }) {
+    return this.closing.save(day, id, dto, user.id);
   }
 
   @Get(':id')
