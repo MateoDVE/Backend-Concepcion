@@ -171,7 +171,16 @@ export class PrismaOrderRepository implements IOrderRepository {
     for (const item of before) changes.set(item.producto_id, (changes.get(item.producto_id) ?? 0) + item.cantidad);
     for (const item of after) changes.set(item.producto_id, (changes.get(item.producto_id) ?? 0) - item.cantidad);
     for (const [id, increment] of [...changes].sort(([a], [b]) => a.localeCompare(b))) {
-      if (increment) await tx.producto.update({ where: { id }, data: { stock: { increment } } });
+      if (!increment) continue;
+      try {
+        await tx.producto.update({ where: { id }, data: { stock: { increment } } });
+      } catch (error) {
+        // Algunas bases aún exigen saldo no negativo antes del cierre diario.
+        if (increment < 0 && error instanceof Error && error.message.includes('productos_stock_check')) {
+          throw new ConflictException('Stock insuficiente para registrar la entrega. Pide a almacén que revise el saldo antes de reintentar.');
+        }
+        throw error;
+      }
     }
   }
 

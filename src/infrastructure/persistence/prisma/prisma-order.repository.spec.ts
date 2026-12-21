@@ -83,6 +83,13 @@ describe('Atomic delivery confirmation', () => {
     expect(tx.pedido.update).toHaveBeenCalledTimes(1);
     expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
   });
+  it('reports a stock constraint conflict without marking the order delivered', async () => {
+    tx.producto.update.mockRejectedValueOnce(new Error('violates check constraint "productos_stock_check"'));
+    await expect(repository.updateStatus('o', 'delivered')).rejects.toMatchObject({
+      status: 409, message: expect.stringContaining('Stock insuficiente'),
+    });
+    expect(tx.pedido.update).not.toHaveBeenCalled();
+  });
   it('does not deduct stock or replace delivery time on repeated confirmation', async () => {
     const date = new Date('2026-11-05T12:00:00Z');
     tx.pedido.findUniqueOrThrow.mockResolvedValue({ estado: 'delivered', fecha_entrega: date, detalles: [{ producto_id: 'p', cantidad: 2 }] });

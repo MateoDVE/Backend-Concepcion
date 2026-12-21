@@ -29,6 +29,24 @@ describe('daily production closing', () => {
     await expect(service.save(day, 'p', dto, 'u')).rejects.toThrow('cambió');
   });
 
+  it('shows a sale from zero stock before closing and counts it only once afterwards', async () => {
+    const db = {
+      $executeRaw: jest.fn(),
+      producto: { findMany: jest.fn().mockReturnValueOnce([{ id: 'p', stock: -8 }]).mockReturnValueOnce([{ id: 'p', stock: 3 }]) },
+      detallePedido: { groupBy: () => [{ producto_id: 'p', _sum: { cantidad: 8 } }] },
+      registroStock: { groupBy: () => [] },
+      cierreProduccion: { findMany: jest.fn().mockReturnValueOnce([]).mockReturnValueOnce([
+        { producto_id: 'p', ajuste_produccion: 12, perdidas: 1 },
+      ]) },
+      ajusteInventario: { findMany: () => [] },
+      $queryRaw: () => [],
+      $transaction: async queries => queries,
+    };
+    const service = new ProductionCloseService(db as any);
+    expect((await service.list(day))[0]).toMatchObject({ stockInicial: 0, vendido: 8, producido: 0, stockFinal: -8 });
+    expect((await service.list(day))[0]).toMatchObject({ stockInicial: 0, vendido: 8, producido: 12, perdidas: 1, stockFinal: 3 });
+  });
+
   it('rejects unexplained losses and stale interim entries', async () => {
     const { service, balance } = setup();
     await expect(service.save(day, 'p', { ...dto, motivo: ' ' }, 'u')).rejects.toThrow('motivo');
